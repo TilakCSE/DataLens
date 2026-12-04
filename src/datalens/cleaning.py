@@ -54,8 +54,8 @@ def suggest_cleaning(
             or column.unique_count / column.non_null_count > 0.8
         ):
             exclusions.append(CleaningSuggestion(
-                column.name, "high_cardinality", "exclude_column", ("feature_engineering",),
-                f"{column.name} has {column.unique_count} distinct values; this first trainer does not encode high-cardinality text.",
+                column.name, "high_cardinality", "exclude_column", ("keep_column", "feature_engineering"),
+                f"{column.name} has {column.unique_count} distinct values; one-hot encoding may add many features, so review it before training.",
             ))
         elif column.missing_count:
             imputations.append(_missing_suggestion(column))

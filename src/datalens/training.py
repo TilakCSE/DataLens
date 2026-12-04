@@ -123,7 +123,13 @@ class TrainingResult:
         )
 
 
-def _feature_groups(frame: pd.DataFrame) -> tuple[list[str], list[str], list[str], list[str]]:
+_MAX_EXPLICIT_CATEGORIES = 500
+
+
+def _feature_groups(
+    frame: pd.DataFrame, *, include_columns: set[str] | None = None,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    include_columns = include_columns or set()
     numeric: list[str] = []
     categorical: list[str] = []
     excluded: list[str] = []
@@ -134,7 +140,7 @@ def _feature_groups(frame: pd.DataFrame) -> tuple[list[str], list[str], list[str
         if non_null.empty:
             excluded.append(name)
             warnings.append(f"Excluded {name}: every value is missing.")
-        elif looks_like_identifier(name):
+        elif looks_like_identifier(name) and name not in include_columns:
             excluded.append(name)
             warnings.append(f"Excluded {name}: its name suggests an identifier.")
         elif pd.api.types.is_datetime64_any_dtype(series):
@@ -145,8 +151,17 @@ def _feature_groups(frame: pd.DataFrame) -> tuple[list[str], list[str], list[str
         elif pd.api.types.is_numeric_dtype(series):
             numeric.append(name)
         elif non_null.nunique(dropna=True) > 50 or non_null.nunique(dropna=True) / len(non_null) > 0.8:
-            excluded.append(name)
-            warnings.append(f"Excluded {name}: high-cardinality text needs explicit feature engineering.")
+            distinct_values = int(non_null.nunique(dropna=True))
+            if name in include_columns:
+                if distinct_values > _MAX_EXPLICIT_CATEGORIES:
+                    raise ValueError(
+                        f"Cannot retain {name}: it has {distinct_values} distinct text values; "
+                        f"the explicit category limit is {_MAX_EXPLICIT_CATEGORIES}."
+                    )
+                categorical.append(name)
+            else:
+                excluded.append(name)
+                warnings.append(f"Excluded {name}: high-cardinality text needs explicit review.")
         else:
             categorical.append(name)
     return numeric, categorical, excluded, warnings
@@ -231,6 +246,7 @@ def train_classifier(
     numeric_imputers: dict[str, str] | None = None,
     categorical_imputers: dict[str, str] | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     scaler: str = "standard",
     model: str = "auto",
     drop_duplicates: bool = False,
@@ -241,6 +257,8 @@ def train_classifier(
     This version supports independent, labelled tabular rows with a random
     stratified split. Time-ordered or grouped observations need a future split
     strategy and should be reviewed by the user before using this workflow.
+    ``include_columns`` explicitly keeps supported identifier-like or
+    high-cardinality categorical fields. Text categories are capped at 500.
     """
     if not isinstance(df, pd.DataFrame):
         raise TypeError("train_classifier expects a pandas DataFrame")
@@ -261,9 +279,20 @@ def train_classifier(
     if any(value not in {"constant", "most_frequent"} for value in categorical_imputers.values()):
         raise ValueError("categorical imputers must be constant or most_frequent")
     excluded_by_user = list(exclude_columns or [])
+    if include_columns is None:
+        included_by_user: list[str] = []
+    elif not isinstance(include_columns, list) or any(not isinstance(name, str) for name in include_columns):
+        raise ValueError("include_columns must be a list of feature names")
+    else:
+        included_by_user = list(dict.fromkeys(include_columns))
     if target in excluded_by_user:
         raise ValueError("The target cannot be excluded as a feature")
-    unknown = set(excluded_by_user + list(numeric_imputers) + list(categorical_imputers)) - set(df.columns)
+    if target in included_by_user:
+        raise ValueError("The target cannot be included as a feature")
+    overlap = set(excluded_by_user) & set(included_by_user)
+    if overlap:
+        raise ValueError(f"Features cannot be both included and excluded: {', '.join(sorted(overlap))}")
+    unknown = set(excluded_by_user + included_by_user + list(numeric_imputers) + list(categorical_imputers)) - set(df.columns)
     if unknown:
         raise ValueError(f"Unknown feature column(s): {', '.join(sorted(unknown))}")
 
@@ -289,7 +318,21 @@ def train_classifier(
     except ValueError as error:
         raise ValueError(f"Unable to make a stratified train/test split: {error}") from error
     # All data-dependent feature decisions use training rows only.
-    numeric, categorical, excluded, warnings = _feature_groups(X_train)
+    numeric, categorical, excluded, warnings = _feature_groups(
+        X_train, include_columns=set(included_by_user),
+    )
+    unsupported_overrides = set(included_by_user) & set(excluded)
+    if unsupported_overrides:
+        names = ", ".join(sorted(unsupported_overrides))
+        raise ValueError(
+            f"Cannot retain {names}: the current trainer cannot use all-missing or datetime features."
+        )
+    if included_by_user:
+        warnings.append(
+            "User chose to keep feature(s) recommended for exclusion: "
+            + ", ".join(included_by_user)
+            + ". Review their predictive meaning and possible leakage."
+        )
     excluded = excluded_by_user + excluded
     if dropped_duplicate_rows:
         warnings.append(f"Removed {dropped_duplicate_rows} exact duplicate row(s) before splitting.")

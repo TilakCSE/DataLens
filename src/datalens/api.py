@@ -74,6 +74,7 @@ def train(
     numeric_imputers: dict[str, str] | None = None,
     categorical_imputers: dict[str, str] | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     scaler: str = "standard",
     model: str = "auto",
     drop_duplicates: bool = False,
@@ -84,7 +85,8 @@ def train(
     return train_classifier(
         dataframe, target, test_size=test_size, random_state=random_state,
         numeric_imputers=numeric_imputers, categorical_imputers=categorical_imputers,
-        exclude_columns=exclude_columns, scaler=scaler, model=model,
+        exclude_columns=exclude_columns, include_columns=include_columns,
+        scaler=scaler, model=model,
         drop_duplicates=drop_duplicates,
     )
 

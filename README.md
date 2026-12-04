@@ -1,242 +1,144 @@
 # DataLens
 
-DataLens is a local Python data understanding and training tool. It profiles a
-pandas DataFrame, reports quality findings, recommends charts using explicit
-rules, and can train a tabular classification pipeline. It does not require an
-AI provider, database, or web service.
+**A local workspace for exploring data and training tabular classifiers.**
 
-## Install
+DataLens takes a CSV, Excel workbook, or pandas DataFrame from its first quality check to an evaluated, reusable classification pipeline. It brings profiling, chart exploration, preparation choices, and model evaluation into one workflow. Use the Next.js workspace in a browser, the CLI in a terminal, or the Python API in a notebook.
 
-Python 3.11 or newer is required. From the repository root:
+[Quick start](#quick-start) · [Workflow](#workflow) · [Architecture](#architecture) · [Evaluation](#evaluation) · [Roadmap](#roadmap)
+
+![DataLens profiling the bundled Titanic dataset, showing row and column counts, missing cells, and a column profile](Docs/screenshots/titanic-profile.png)
+
+*The bundled Titanic sample has 891 rows, 12 columns, and 866 missing cells. DataLens shows which columns account for those gaps and proposes actions the user can review.*
+
+## Workflow
+
+| Step | What DataLens does |
+| --- | --- |
+| **Upload** | Opens a local CSV or Excel workbook (`.csv`, `.xlsx`, `.xlsm`). The web workspace includes the Titanic sample and accepts files up to 20 MB. |
+| **Understand** | Profiles column types, distinct values, missing cells, and exact duplicate rows. Each preparation recommendation includes its reason. |
+| **Prepare** | Lets the user review imputation, duplicate removal, and column exclusions on a separate chart copy. |
+| **Charts** | Ranks and renders supported histograms, count bars, scatter plots, and time series. Users can switch between original and prepared data and inspect the plotted values. |
+| **Train** | Asks for a target, suggests feature exclusions, and fits a classification pipeline with configurable preprocessing. Automatic mode compares logistic regression and random forest. |
+| **Results** | Shows held-out metrics, per-class scores, and a confusion matrix. Exports the fitted pipeline as `.joblib` and the run report as JSON. |
+
+![DataLens chart explorer showing the Titanic Age histogram and the calculated bin counts](Docs/screenshots/titanic-charts.png)
+
+*Chart ideas depend on the dataset. The chart explorer displays the values and row counts behind each visualization.*
+
+## Quick start
+
+Clone the repository. Use Python 3.11 or newer and, for the web workspace, Node.js 20.9 or newer. The commands below are for PowerShell.
 
 ```powershell
+git clone https://github.com/TilakCSE/DataLens.git
+cd DataLens
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[web]"
 ```
 
-On macOS or Linux, use `.venv/bin/python -m pip install -e ".[dev]"`.
+On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python` for the Python commands. For CLI and Python API use, install with `-m pip install -e .`.
 
-## Repeat the core demo
+### Web demo
 
-The clean sample shows ordinary profiling and chart suggestions:
+From the repository root, start the Python service in the first terminal.
 
 ```powershell
-.\.venv\Scripts\datalens.exe analyse examples/sales_clean.csv
+.\.venv\Scripts\python.exe -m uvicorn web_backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-The messy sample contains missing values and a duplicated row, which should
-appear in the quality findings:
+In a second terminal, also starting at the repository root, run the frontend.
 
 ```powershell
-.\.venv\Scripts\datalens.exe analyse examples/sales_messy.csv
+cd web
+npm ci
+npm run dev -- --hostname 127.0.0.1
 ```
 
-The same report is available as machine-readable JSON:
+Open [the local workspace](http://127.0.0.1:3000), load the Titanic sample, and select `Survived` as the training target. See the [web setup guide](web/README.md) for API configuration.
+
+### CLI demo
 
 ```powershell
-.\.venv\Scripts\datalens.exe analyse examples/sales_messy.csv --format json
+.\.venv\Scripts\python.exe -m datalens.cli analyse examples/titanic_train_demo.csv
+.\.venv\Scripts\python.exe -m datalens.cli visualise examples/titanic_train_demo.csv --all
+.\.venv\Scripts\python.exe -m datalens.cli train examples/titanic_train_demo.csv --target Survived --diagnostics --output runs/models/titanic-cli.joblib
 ```
 
-`analyse` reports the data as it is. Its result includes column profiles,
-calculated quality issues, cleaning suggestions, and chart ideas; it does not
-change the DataFrame or ask questions. For an interactive walkthrough, run:
+Use `guide` with the same CSV for the interactive workflow. The training command saves the model and JSON report under `runs/models/`. Use a fresh output path on subsequent runs.
 
-```powershell
-.\.venv\Scripts\datalens.exe guide examples/titanic_train_demo.csv --target Survived --output runs/titanic-guided.joblib
-```
-
-The guide shows chart ideas, offers to save one as an interactive HTML chart,
-and then asks whether to continue to training. It
-offers per-column missing-value choices (recommended imputer, alternative, or
-skip the column), duplicate handling when needed, scaler and model choices,
-and a final save/skip choice. Enter `x` at any prompt to exit. Fitted imputers,
-encoders, and scalers remain inside the training pipeline; reviewing a cleaning
-suggestion does not edit the source file.
-
-## Larger public dataset demo
-
-The repository also includes a local Titanic training CSV used for the project
-presentation. It has 891 rows and 12 columns. The CLI reports 177 missing Age
-values, 687 missing Cabin values, 2 missing Embarked values, and no exact
-duplicate rows:
-
-```powershell
-.\.venv\Scripts\datalens.exe analyse examples/titanic_train_demo.csv
-```
-
-See [the dataset source note](examples/TITANIC_DEMO_SOURCE.md) for its public
-mirror, Kaggle competition reference, and checksum. Chart suggestions are
-type-based; low-cardinality numeric columns such as `Survived` and `Pclass`
-can receive count charts. Use `--verbose` for every column statistic and chart
-idea, or `--format json` for the full structured report.
-
-## Train a first classification model
-
-The first training workflow accepts a labelled CSV or Excel file and an explicit
-target column. It compares a dummy baseline, logistic regression, and random
-forest using training-only cross-validation. Numeric imputation and scaling,
-categorical imputation and encoding, and the chosen estimator are saved together
-in a scikit-learn pipeline. The selected model is evaluated once on a separate
-holdout set.
-
-```powershell
-.\.venv\Scripts\datalens.exe train examples/titanic_train_demo.csv --target Survived --output titanic-model.joblib
-```
-
-This creates `titanic-model.joblib` and a neighbouring `titanic-model.json`
-manifest. The CLI prints the model choice, candidate cross-validation scores,
-held-out accuracy, balanced accuracy, and macro F1. Use `--format json` for the
-full training report. Choose a new output path for each run; the CLI will not
-overwrite an existing artifact.
-
-## Inspect class errors
-
-The training result now includes held-out precision, recall, F1, and row count
-for every target class, plus an actual-versus-predicted confusion matrix. The
-JSON run manifest contains the full data. The ordinary CLI output highlights
-the class with the lowest held-out recall; `--diagnostics` prints every class.
-
-Run the Python API demo and save an interactive matrix:
-
-```powershell
-.\.venv\Scripts\python.exe examples\class_diagnostics_demo.py --matrix-output runs\charts\python-class-matrix.html
-```
-
-Run the same phase through the CLI and save the fitted model, JSON report, and
-matrix chart:
-
-```powershell
-.\.venv\Scripts\datalens.exe train examples\titanic_train_demo.csv --target Survived --output runs\models\titanic-diagnostics.joblib --diagnostics --matrix-output runs\charts\cli-class-matrix.html
-```
-
-The Python demo accepts another CSV and `--target` to inspect a different
-classification task. For the saved five-class Heart Disease file, use
-`datasets\external\heart_cleveland.csv --target num`. Choose new output names
-on later runs. The matrix rows are actual classes and columns are predicted
-classes; the diagonal counts correct predictions. See the
-[diagnostics method](Docs/class-diagnostics.md) for interpretation and limits.
-
-From Python, the same training engine is available through the public API:
+### Python API demo
 
 ```python
 import pandas as pd
 import datalens as dl
 
 df = pd.read_csv("examples/titanic_train_demo.csv")
+report = dl.analyse(df)
+print(report.summary)
+
+idea = dl.rank_charts(df)[0]
+chart = dl.visualise(df, chart=idea.number)
+chart.save("runs/charts/titanic.html")
+
 result = dl.train(df, target="Survived")
-print(result.to_dict())
-result.save("titanic-model.joblib")
-predictions = result.pipeline.predict(df.drop(columns="Survived").head())
+print(result.test_metrics)
+result.save("runs/models/titanic.joblib")
 ```
 
-This version handles local tabular classification with random stratified splits.
-It automatically chooses among two trained candidates when using `dl.train` or
-the non-interactive `train` CLI command. The guided path offers model and
-preprocessing choices. Regression, grouped or time-aware splitting, and deep
-learning are future work. Review excluded features and any possible target
-leakage before using the saved model. Model artifacts are Python pickle-based:
-load only artifacts you trust, using compatible package versions.
+You can also run `.\.venv\Scripts\python.exe examples/guided_workspace_demo.py` for the complete Python walkthrough, with `--save` to export its artifacts.
 
-## Render an interactive chart
+## Architecture
 
-Try the current visualization phase from Python. This script prints the ranked
-ideas, renders the first one, shows the exact plotted data, and saves an HTML
-chart you can open in a browser:
-
-```powershell
-.\.venv\Scripts\python.exe examples\visualization_ranking_demo.py --output runs\charts\python-demo.html
+```mermaid
+flowchart LR
+    Web["Next.js browser workspace"] --> API["FastAPI on localhost"]
+    API --> Core["Shared DataLens Python core"]
+    CLI["CLI"] --> Core
+    Python["Python API"] --> Core
+    Core --> Analysis["Profiles, preparation suggestions, and charts"]
+    Core --> Training["scikit-learn training and evaluation"]
+    Training --> Artifacts["Fitted pipeline and JSON report"]
 ```
 
-The CSV is optional and defaults to `examples/sales_clean.csv`. Add `--chart N`
-to render a specific original chart number. Choose a new output filename when
-you run it again; DataLens does not overwrite existing charts.
+| Layer | Implementation |
+| --- | --- |
+| Web workspace | [Next.js, React, TypeScript](web/src/app/page.tsx) |
+| Local API | [FastAPI and Uvicorn](web_backend/main.py) |
+| Ingestion and profiling | [pandas, openpyxl, and deterministic quality rules](src/datalens) |
+| Visualization | [pandas and NumPy calculations, Plotly HTML export, and browser SVG charts](src/datalens/rendering.py) |
+| Training and export | [scikit-learn pipelines and joblib](src/datalens/training.py) |
 
-List the top five chart ideas calculated by `analyse`, show every idea with
-`--all`, and save a selected chart by its stable 1-based number:
+The browser talks to the local Python service. Analysis produces the same structured report through the Python API and CLI. Chart recommendations use column types and coverage. Preparing a chart copy leaves the source unchanged, and the trainer starts from the source data and fits its own imputation, encoding, and scaling within the training pipeline.
 
-```powershell
-.\.venv\Scripts\datalens.exe visualise examples/sales_clean.csv
-.\.venv\Scripts\datalens.exe visualise examples/sales_clean.csv --all
-.\.venv\Scripts\datalens.exe visualise examples/sales_clean.csv --chart 5 --output runs/charts/sales-over-time.html
-```
+## Evaluation
 
-The `visualize` spelling also works. The saved HTML is interactive and
-self-contained; choose a new output name for each run because DataLens will not
-overwrite one. `runs/charts/` is ignored by Git. Histograms count finite values,
-bars count categories including missing values, scatter plots use rows with
-both axes present, and line charts aggregate valid rows by exact date/time.
-The line default is `mean`; use `--aggregation sum` when a total makes more
-sense. `--max-categories` controls how many bars are shown before the remaining
-categories are grouped into `Other`.
+The project report records an engineering validation on five public datasets. The checks covered analysis through the CLI and Python API, report parity, model training, artifact reload, and sampled prediction parity. Automatic model selection used up to three stratified cross-validation folds on the training partition and macro F1 to rank the two candidate models. A most-frequent dummy classifier provided a reference score. The selected pipeline was evaluated on a separate 20% holdout.
 
-From Python, the same renderer accepts a chart number or a recommendation from
-the analysis report:
+| Dataset | Rows | Selected classifier | Held-out macro F1 |
+| --- | ---: | --- | ---: |
+| Titanic (survival) | 891 | Random forest | 0.778 |
+| Breast Cancer Wisconsin (Diagnostic) | 569 | Logistic regression | 0.962 |
+| Mushroom | 8,124 | Random forest | 1.000 |
+| Heart Disease (Cleveland, five-class target) | 303 | Random forest | 0.192 |
+| Adult (5,000-row sample) | 5,000 | Logistic regression | 0.811 |
 
-```python
-import pandas as pd
-import datalens as dl
+![DataLens Titanic results showing random forest, 80.4 percent accuracy, 77.8 percent macro F1, and per-class scores](Docs/screenshots/titanic-results.png)
 
-df = pd.read_csv("examples/sales_clean.csv")
-report = dl.analyse(df)
-print(report.summary)
-ranked = dl.rank_charts(df)
-print(ranked[0].number, ranked[0].ranking_reason)
-chart = dl.visualise(df, chart=ranked[0].number)
-print(chart.to_dict())  # source rows, plotted rows, and transformation
-print(chart.plot_data)  # exact values shown in the figure
-chart.save("runs/charts/sales-over-time.html")
-```
+*In the recorded Titanic web demo, random forest achieved 80.4% accuracy, 76.5% balanced accuracy, and 77.8% macro F1 on 179 held-out rows.*
 
-The first visualization engine renders the four current recommendation types:
-histogram, category count bar, time line, and numeric scatter. Recommendations
-are ranked by a documented rule: show one high-coverage example of each
-available chart type, then the remaining ideas by source-column completeness.
-The ranking is a navigation aid, not a learned usefulness or confidence score.
-The original `report.recommendations` order and its chart numbers remain stable.
-See [the chart ranking method](Docs/chart-ranking.md) for the exact rule and its
-limits.
+These are results from one split per dataset. The five-class Cleveland result illustrates why a working pipeline still needs per-class review and why generalization claims require repeated evaluation. The current trainer is scoped to classification on independent, labelled rows. Grouped or time-ordered data needs a different splitting strategy.
 
-You can also run the CLI as `python -m datalens.cli analyse ...` from the
-installed environment. To verify the core on Windows, run
-`.\.venv\Scripts\python.exe -m pytest`.
+[Validation results and limitations](Docs/external-validation-results.md) · [Dataset sources and reproduction instructions](Docs/validation-datasets.md) · [Titanic sample provenance](examples/TITANIC_DEMO_SOURCE.md)
 
-## Python interface
+## Roadmap
 
-```python
-import pandas as pd
-import datalens as dl
+1. **Strengthen evaluation.** Repeat experiments across seeds and add grouped and time-aware splits. Use controlled missingness and outlier experiments to measure how preprocessing choices affect performance.
+2. **Expand the no-code ML workflow.** Add regression, more estimators, and explicit tuning budgets. Evaluate tabular neural models where benchmarks justify the added complexity.
+3. **Prototype grounded AI assistance.** Retrieve relevant passages from curated documentation and method references, then give an LLM those passages alongside computed DataLens facts. Evaluate embeddings, a local vector store such as Chroma, and local versus hosted models for factuality, privacy, latency, and cost. Users would still confirm targets and preparation choices.
+4. **Package and distribute.** Prepare the existing Python package and CLI for a public PyPI release, improve web onboarding, and explore a VS Code extension using the same core.
 
-df = pd.read_csv("examples/sales_messy.csv")
-report = dl.analyse(df)
-print(report.summary)
-print(report.to_dict())
-for suggestion in report.cleaning_suggestions:
-    print(suggestion.column, suggestion.recommended_action, suggestion.reason)
-```
+## Project notes
 
-The CLI calls the same `analyse` function and displays the same report. Chart
-recommendations are type-based suggestions with stated reasons. They are not
-claims that a chart reveals a causal relationship.
+DataLens was developed for Major Project I in the B.Tech. Computer Science and Engineering program at Navrachana University.
 
-`dl.analyse(df)` is the original non-interactive analysis API. Use
-`dl.train(df, target="...")` for reproducible automatic classification, or
-`dl.guide(df, target="...")` for the optional question-by-question terminal
-workflow. These are separate functions so analysis never unexpectedly starts
-model training.
-
-The original DataLens vision extends beyond the current core: deeper
-relationship and anomaly analysis, natural-language questions, dashboards,
-and more data sources are still planned. The current analysis API provides
-measured profiles, quality findings, and chart recommendations, and the
-visualization API renders the supported chart types locally.
-
-For five public-data checks and reusable local demo files, see the
-[validation dataset guide](Docs/validation-datasets.md) and
-[measured validation results](Docs/external-validation-results.md). The CSVs,
-saved models, and detailed run output live in the Git-ignored
-`datasets/external/` folder.
-
-See the [core contract](Docs/core-contract.md) and
-[training phase contract](Docs/automl-phase-contract.md) for the deliverables,
-the [agent workflow](Docs/agent-workflow.md) for the worktree setup, and the
-[project brief](Docs/DataLens%20-%20Major%20Project%20Brief.docx) for the wider vision.
+[Core API contract](Docs/core-contract.md) · [Chart ranking](Docs/chart-ranking.md) · [Classification diagnostics](Docs/class-diagnostics.md) · [Training design](Docs/automl-phase-contract.md)

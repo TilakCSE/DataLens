@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+web = ["fastapi", "uvicorn", "python-multipart"]
 
 [project.scripts]
 datalens = "datalens.cli:main"
