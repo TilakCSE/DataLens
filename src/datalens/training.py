@@ -102,18 +102,24 @@ class TrainingResult:
             output = output.with_suffix(".joblib")
         output.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(self.pipeline, output)
-        manifest = self.to_dict()
-        manifest["artifact"] = output.name
-        manifest["versions"] = {
-            "python": platform.python_version(),
-            "pandas": pd.__version__,
-            "scikit_learn": sklearn.__version__,
-            "joblib": joblib.__version__,
-        }
         output.with_suffix(".json").write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps(self.manifest(output.name), indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
         return output
+
+    def manifest(self, artifact_name: str) -> dict[str, Any]:
+        """Describe the fitted pipeline and the versions used to train it."""
+        return {
+            **self.to_dict(),
+            "artifact": artifact_name,
+            "versions": {
+                "python": platform.python_version(),
+                "pandas": pd.__version__,
+                "scikit_learn": sklearn.__version__,
+                "joblib": joblib.__version__,
+            },
+        }
 
     def save_confusion_matrix(self, path: str | Path) -> Path:
         """Save the held-out class counts as an interactive HTML heatmap."""

@@ -8,7 +8,7 @@ import os
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -20,9 +20,14 @@ import datalens as dl
 from datalens.io import load_dataset
 
 
+if TYPE_CHECKING:
+    from datalens.training import TrainingResult
+
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNS_DIR = Path(os.environ.get("DATALENS_RUNS_DIR", PROJECT_ROOT / "runs" / "models")).resolve()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+TITANIC_SAMPLE = PROJECT_ROOT / "examples" / "titanic_train_demo.csv"
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".xlsm"}
 
 app = FastAPI(title="DataLens local API", version="0.1.0")
@@ -202,7 +207,7 @@ def health() -> dict[str, str]:
 
 @app.post("/api/sample")
 def sample_dataset() -> dict[str, Any]:
-    path = PROJECT_ROOT / "examples" / "titanic_train_demo.csv"
+    path = TITANIC_SAMPLE
     try:
         frame = load_dataset(path)
     except (OSError, ValueError) as error:
@@ -213,7 +218,7 @@ def sample_dataset() -> dict[str, Any]:
 @app.get("/api/sample-file")
 def sample_file() -> FileResponse:
     """Serve the checked-in public demo CSV to the local browser workspace."""
-    path = PROJECT_ROOT / "examples" / "titanic_train_demo.csv"
+    path = TITANIC_SAMPLE
     if not path.is_file():
         raise HTTPException(404, "The bundled Titanic demo file was not found.")
     return FileResponse(path, filename=path.name, media_type="text/csv")
@@ -263,6 +268,24 @@ async def visualise_dataset(
     })
 
 
+def _fit_classifier(
+    frame: pd.DataFrame, target: str, config: dict[str, Any],
+) -> TrainingResult:
+    return dl.train(
+        frame,
+        target=target,
+        random_state=42,
+        test_size=0.2,
+        numeric_imputers=config.get("numeric_imputers") or {},
+        categorical_imputers=config.get("categorical_imputers") or {},
+        exclude_columns=config.get("exclude_columns") or [],
+        include_columns=config.get("include_columns") or [],
+        scaler=config.get("scaler", "standard"),
+        model=config.get("model", "auto"),
+        drop_duplicates=bool(config.get("drop_duplicates", False)),
+    )
+
+
 @app.post("/api/train")
 async def train_dataset(
     file: UploadFile = File(...),
@@ -274,19 +297,7 @@ async def train_dataset(
         config = json.loads(options)
         if not isinstance(config, dict):
             raise ValueError("Training options must be a JSON object.")
-        result = dl.train(
-            frame,
-            target=target,
-            random_state=42,
-            test_size=0.2,
-            numeric_imputers=config.get("numeric_imputers") or {},
-            categorical_imputers=config.get("categorical_imputers") or {},
-            exclude_columns=config.get("exclude_columns") or [],
-            include_columns=config.get("include_columns") or [],
-            scaler=config.get("scaler", "standard"),
-            model=config.get("model", "auto"),
-            drop_duplicates=bool(config.get("drop_duplicates", False)),
-        )
+        result = _fit_classifier(frame, target, config)
     except (TypeError, ValueError, json.JSONDecodeError) as error:
         raise HTTPException(400, f"Training could not start: {error}") from error
 

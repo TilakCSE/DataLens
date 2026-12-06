@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "DataLens — Guided data workspace",
-  description: "A local workspace to understand, visualize, and train on tabular data.",
+  description: "Explore data quality, make charts, and train a tabular classifier with DataLens.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

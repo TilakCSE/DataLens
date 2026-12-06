@@ -63,3 +63,25 @@ npm run build
 
 Design decisions and accessibility guidance are documented in
 [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md).
+
+## Vercel deployment
+
+[The public Titanic demo](https://datalens-theta.vercel.app) uses two Vercel
+projects. Next.js rewrites same-origin API requests to the FastAPI project.
+The hosted API loads the bundled dataset and returns the trained model and
+report with the training response. Use the local setup above for your own files.
+
+To reproduce the deployment, sign in to the Vercel CLI, then stage a fresh
+copy of the deployable source from the repository root.
+
+```powershell
+python scripts/stage_vercel_demo.py runs/vercel/source
+vercel deploy runs/vercel/source/datalens-titanic-api --prod
+```
+
+Use the FastAPI project's production URL for the frontend build. Replace
+the URL below if you deploy the backend to a different project.
+
+```powershell
+vercel deploy runs/vercel/source/datalens --prod --build-env NEXT_PUBLIC_DATALENS_HOSTED_DEMO=1 --build-env DATALENS_HOSTED_API_URL=https://datalens-titanic-api.vercel.app
+```

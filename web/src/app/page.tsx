@@ -2,8 +2,9 @@
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useState } from "react";
 
-const API_URL = process.env.NEXT_PUBLIC_DATALENS_API_URL ?? "http://127.0.0.1:8000";
-const STEPS = ["Upload", "Understand", "Prepare", "Charts", "Train", "Results"] as const;
+const HOSTED_DEMO = process.env.NEXT_PUBLIC_DATALENS_HOSTED_DEMO === "1";
+const API_URL = HOSTED_DEMO ? "" : (process.env.NEXT_PUBLIC_DATALENS_API_URL ?? "http://127.0.0.1:8000");
+const STEPS = [HOSTED_DEMO ? "Sample" : "Upload", "Understand", "Prepare", "Charts", "Train", "Results"] as const;
 
 type ColumnProfile = {
   name: string;
@@ -35,7 +36,10 @@ type CleaningSummary = { source_rows: number; prepared_rows: number; duplicate_r
 type TargetHint = { name: string; reason: string };
 type RenderedChart = { chart_type: string; title: string; columns: string[]; reason: string; source_rows: number; plotted_rows: number; excluded_rows: number; plotted_points: number; transformation: string };
 type ChartBundle = { chart: RenderedChart; plot_data: Array<Record<string, unknown>> };
-type TrainingBundle = { run_id: string; artifact_name: string; report_name: string; result: {
+type TrainingDownloads =
+  | { run_id: string; artifact_name: string; report_name: string }
+  | { model_base64: string; report: Record<string, unknown>; artifact_name: string; report_name: string };
+type TrainingBundle = TrainingDownloads & { result: {
   target: string; model: string; train_rows: number; test_rows: number; cv_score: number;
   test_metrics: Record<string, number>; feature_columns: string[]; excluded_columns: string[];
   warnings: string[]; preprocessing: { numeric_imputers: Record<string, string>; categorical_imputers: Record<string, string>; scaler_for_logistic_regression: string };
@@ -85,12 +89,14 @@ async function readError(response: Response): Promise<string> {
     const body = await response.json();
     return typeof body.detail === "string" ? body.detail : "The request could not be completed. Try again.";
   } catch {
-    return "The local DataLens service could not be reached. Start the Python API and try again.";
+    return HOSTED_DEMO
+      ? "The hosted DataLens service could not be reached. Try again shortly."
+      : "The local DataLens service could not be reached. Start the Python API and try again.";
   }
 }
 
 function Brand() {
-  return <div className="brand"><span className="brand-mark" aria-hidden="true">D</span><span>DataLens</span><span className="local-badge"><span className="online-dot" />LOCAL</span></div>;
+  return <div className="brand"><span className="brand-mark" aria-hidden="true">D</span><span>DataLens</span><span className="local-badge"><span className="online-dot" />{HOSTED_DEMO ? "DEMO" : "LOCAL"}</span></div>;
 }
 
 function StepRail({ current, onSelect, ready, hasResults }: { current: number; onSelect: (step: number) => void; ready: boolean; hasResults: boolean }) {
@@ -102,7 +108,7 @@ function StepRail({ current, onSelect, ready, hasResults }: { current: number; o
         <span className="step-number" aria-hidden="true">{index < current ? "✓" : index + 1}</span><span>{label}</span>
       </button>;
     })}
-    <div className="rail-note"><p className="rail-label">WORKSPACE</p><strong>Private by default</strong><p>Your file is processed by the local Python service on this machine.</p><span className="privacy-tag"><span className="online-dot" />LOCAL FILE</span></div>
+    <div className="rail-note"><p className="rail-label">WORKSPACE</p><strong>{HOSTED_DEMO ? "Public sample" : "Private by default"}</strong><p>{HOSTED_DEMO ? "This workspace runs on the bundled Titanic dataset." : "Your file is processed by the local Python service on this machine."}</p><span className="privacy-tag"><span className="online-dot" />{HOSTED_DEMO ? "TITANIC" : "LOCAL FILE"}</span></div>
   </nav>;
 }
 
@@ -154,6 +160,42 @@ function ChartPreview({ bundle }: { bundle: ChartBundle }) {
   </div>;
 }
 
+function downloadFile(data: Blob, name: string) {
+  const url = URL.createObjectURL(data);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function RunDownloads({ training }: { training: TrainingBundle }) {
+  if ("run_id" in training) {
+    const runUrl = API_URL + "/api/runs/" + training.run_id;
+    return <div className="download-actions">
+      <a className="button button-secondary" href={runUrl + "/report"} download>Download report</a>
+      <a className="button button-primary" href={runUrl + "/model"} download>Download model</a>
+    </div>;
+  }
+
+  function downloadModel() {
+    if ("model_base64" in training) {
+      const binary = window.atob(training.model_base64);
+      const bytes = Uint8Array.from(binary, (value) => value.charCodeAt(0));
+      downloadFile(new Blob([bytes], { type: "application/octet-stream" }), training.artifact_name);
+    }
+  }
+
+  return <div className="download-actions">
+    <button className="button button-secondary" type="button" onClick={() => {
+      downloadFile(new Blob([JSON.stringify(training.report, null, 2)], { type: "application/json" }), training.report_name);
+    }}>Download report</button>
+    <button className="button button-primary" type="button" onClick={downloadModel}>Download model</button>
+  </div>;
+}
+
 function ConfusionMatrix({ diagnostics }: { diagnostics: TrainingBundle["result"]["class_diagnostics"] }) {
   if (!diagnostics?.confusion_matrix?.length) return <p className="muted-copy">No class-level diagnostics were returned.</p>;
   const max = Math.max(1, ...diagnostics.confusion_matrix.flat());
@@ -187,6 +229,7 @@ export default function Home() {
   const targetHint = useMemo(() => recommendTarget(bundle?.analysis.columns ?? []), [bundle]);
 
   const activeSuggestion = useMemo(() => {
+    if (step === 0 && HOSTED_DEMO) return "Load the Titanic sample to see what DataLens can measure and explain.";
     if (!bundle) return "Load a dataset to see measured quality findings and the next useful step.";
     if (step === 0) return "Choose a local CSV or Excel file. DataLens reads it on this machine.";
     if (step === 1) return bundle.analysis.quality_issues[0]?.message ?? "No quality issues were reported by the current checks.";
@@ -196,17 +239,28 @@ export default function Home() {
     return training ? `${training.result.model.replaceAll("_", " ")} was selected using training-only cross-validation.` : "Held-out results appear after training completes.";
   }, [bundle, chart, chartDataView, preparedBundle, step, targetHint, training]);
 
+  function showAnalysis(data: AnalysisBundle) {
+    setBundle(data); setPreparedBundle(null); setChart(null); setTraining(null);
+    setTarget(recommendTarget(data.analysis.columns)?.name ?? "");
+    setPreparation(recommendedPreparation(data)); setChartDataView("original"); setChartTypeFilter("all");
+    setExcluded(recommendedTrainingExclusions(data)); setIncluded([]);
+    setTrainingImputerOverrides({ numeric: {}, categorical: {} }); setStep(1);
+  }
+
+  function datasetForm() {
+    if (!bundle || (!HOSTED_DEMO && !file)) return null;
+    const form = new FormData();
+    if (file && !HOSTED_DEMO) form.append("file", file);
+    return form;
+  }
+
   async function analyseFile(selected: File) {
     setError(""); setBusy("analyse"); setFile(selected); setBundle(null); setPreparedBundle(null); setChart(null); setTraining(null); setStep(0);
     try {
       const form = new FormData(); form.append("file", selected);
       const response = await fetch(`${API_URL}/api/analyse`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await readError(response));
-      const data: AnalysisBundle = await response.json();
-      setBundle(data); setPreparedBundle(null); setTarget(recommendTarget(data.analysis.columns)?.name ?? "");
-      setPreparation(recommendedPreparation(data)); setChartDataView("original"); setChartTypeFilter("all");
-      setExcluded(recommendedTrainingExclusions(data)); setIncluded([]);
-      setTrainingImputerOverrides({ numeric: {}, categorical: {} }); setStep(1);
+      showAnalysis(await response.json());
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to analyse this file."); }
     finally { setBusy(""); }
   }
@@ -214,21 +268,29 @@ export default function Home() {
   async function loadSample() {
     setError(""); setBusy("sample");
     try {
+      if (HOSTED_DEMO) {
+        const response = await fetch("/api/sample", { method: "POST" });
+        if (!response.ok) throw new Error(await readError(response));
+        showAnalysis(await response.json());
+        return;
+      }
       const response = await fetch(`${API_URL}/api/sample-file`);
       if (!response.ok) throw new Error(await readError(response));
       const blob = await response.blob();
       await analyseFile(new File([blob], "titanic_train_demo.csv", { type: "text/csv" }));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load the local Titanic sample."); setBusy(""); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load the Titanic sample."); }
+    finally { setBusy(""); }
   }
 
   function handleInput(event: ChangeEvent<HTMLInputElement>) { const selected = event.target.files?.[0]; if (selected) void analyseFile(selected); event.target.value = ""; }
   function handleDrop(event: DragEvent<HTMLDivElement>) { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files?.[0]; if (selected) void analyseFile(selected); }
 
   async function applyPreparation() {
-    if (!file) return;
+    const form = datasetForm();
+    if (!form) return;
     setBusy("prepare"); setError(""); setChart(null);
     try {
-      const form = new FormData(); form.append("file", file); form.append("options", JSON.stringify(preparation));
+      form.append("options", JSON.stringify(preparation));
       const response = await fetch(`${API_URL}/api/prepare`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await readError(response));
       const data: AnalysisBundle = await response.json();
@@ -238,10 +300,11 @@ export default function Home() {
   }
 
   async function renderChart(number: number) {
-    if (!file || !bundle) return;
+    const form = datasetForm();
+    if (!form) return;
     setBusy(`chart-${number}`); setError("");
     try {
-      const form = new FormData(); form.append("file", file); form.append("chart", String(number));
+      form.append("chart", String(number));
       if (chartDataView === "prepared") form.append("cleaning_options", JSON.stringify(preparation));
       const response = await fetch(`${API_URL}/api/visualise`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await readError(response));
@@ -251,7 +314,9 @@ export default function Home() {
   }
 
   async function submitTraining(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!file || !bundle || !target) return;
+    event.preventDefault();
+    const form = datasetForm();
+    if (!form || !bundle || !target) return;
     setBusy("train"); setError("");
     const numericImputers: Record<string, string> = {};
     const categoricalImputers: Record<string, string> = {};
@@ -274,7 +339,7 @@ export default function Home() {
       drop_duplicates: preparation.drop_duplicates,
     };
     try {
-      const form = new FormData(); form.append("file", file); form.append("target", target); form.append("options", JSON.stringify(options));
+      form.append("target", target); form.append("options", JSON.stringify(options));
       const response = await fetch(`${API_URL}/api/train`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await readError(response));
       setTraining(await response.json()); setStep(5);
@@ -294,7 +359,7 @@ export default function Home() {
   const exclusionSuggestions = bundle?.analysis.cleaning_suggestions.filter((suggestion) => ["identifier", "high_cardinality"].includes(suggestion.issue) && suggestion.column) ?? [];
   const trainingExclusionSuggestions = bundle?.analysis.cleaning_suggestions.filter((suggestion) => suggestion.recommended_action === "exclude_column" && suggestion.column && suggestion.column !== target) ?? [];
   const targetCandidates = columns.filter((column) =>
-    column.non_null_count > 0 && ["categorical", "boolean", "numeric"].includes(column.kind)
+    (!HOSTED_DEMO || column.name === "Survived") && column.non_null_count > 0 && ["categorical", "boolean", "numeric"].includes(column.kind)
       && column.unique_count >= 2 && column.unique_count <= 20,
   );
   const featureCandidates = columns.filter((column) => column.name !== target && column.non_null_count > 0 && ["numeric", "categorical", "boolean"].includes(column.kind));
@@ -331,14 +396,24 @@ export default function Home() {
   const visibleChartIdeas = (chartBundle?.ranked_charts ?? []).filter((idea) => chartTypeFilter === "all" || idea.chart_type === chartTypeFilter);
 
   return <main className="app-shell">
-    <header className="topbar"><div className="topbar-left"><Brand /><span className="header-divider" /><span className="file-title">{file ? file.name : "No dataset selected"}</span>{file && <span className="file-pill">LOCAL FILE</span>}</div><div className="topbar-right"><span className="run-label">Current run</span><span className="run-state">{training ? "Complete" : bundle ? "Draft" : "New workspace"}</span><span className={`api-state ${apiReady ? "ready" : "offline"}`}><span className="online-dot" />{apiReady ? "Python engine ready" : "Python engine offline"}</span></div></header>
+    <header className="topbar"><div className="topbar-left"><Brand /><span className="header-divider" /><span className="file-title">{bundle?.filename ?? file?.name ?? "No dataset selected"}</span>{(bundle || file) && <span className="file-pill">{HOSTED_DEMO ? "PUBLIC SAMPLE" : "LOCAL FILE"}</span>}</div><div className="topbar-right"><span className="run-label">Current run</span><span className="run-state">{training ? "Complete" : bundle ? "Draft" : "New workspace"}</span><span className={`api-state ${apiReady ? "ready" : "offline"}`}><span className="online-dot" />{apiReady ? "Python engine ready" : "Python engine offline"}</span></div></header>
     <div className="mobile-progress" aria-label={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`}><span>STEP {step + 1} OF {STEPS.length}</span><strong>{STEPS[step]}</strong><div className="progress-track"><span style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} /></div><div className="mobile-steps">{STEPS.map((label, index) => <button key={label} aria-label={`Go to ${label}`} aria-current={step === index ? "step" : undefined} disabled={index > 0 && !bundle || index === 5 && !training} onClick={() => moveTo(index)} className={step === index ? "selected" : index < step ? "done" : ""} />)}</div></div>
     <div className="workspace-layout">
       <StepRail current={step} onSelect={moveTo} ready={Boolean(bundle)} hasResults={Boolean(training)} />
       <section className="work-area" aria-live="polite">
         <div className="step-content" key={step}>
         <div className="step-kicker"><span className="step-kicker-dot" />STEP {step + 1} OF {STEPS.length} <span>/</span> {STEPS[step].toUpperCase()}</div>
-        {step === 0 && <>
+        {step === 0 && (HOSTED_DEMO ? <>
+          <div className="heading-row"><div><h1>Explore the Titanic dataset</h1><p className="lead">Find data quality issues, explore charts, and train a model to predict survival.</p></div></div>
+          <div className="drop-zone">
+            <h2>Try the full DataLens workflow</h2>
+            <p>891 passengers, 12 columns, and real missing values.</p>
+            <button className="button button-primary" type="button" onClick={() => void loadSample()} disabled={Boolean(busy)}>
+              {busy ? "Loading sample…" : "Load Titanic sample"}
+            </button>
+          </div>
+          <p className="field-hint">To use your own CSV or Excel file, <a href="https://github.com/TilakCSE/DataLens#quick-start">run DataLens locally</a>.</p>
+        </> : <>
           <div className="heading-row"><div><h1>Start with your data</h1><p className="lead">Profile a local dataset, inspect chart ideas, and optionally train a classification model.</p></div><span className="local-chip"><span className="online-dot" />Local processing</span></div>
           <div className={`drop-zone ${dragging ? "dragging" : ""}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={handleDrop}>
             <div className="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7 9m5-5 5 5M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" /></svg></div>
@@ -348,7 +423,7 @@ export default function Home() {
           </div>
           <div className="sample-row"><div><span className="sample-eyebrow">NO FILE HANDY?</span><h3>Try the bundled Titanic dataset</h3><p>891 rows · 12 columns · includes missing age and cabin values</p></div><button className="button button-secondary" onClick={() => void loadSample()} disabled={Boolean(busy)}>{busy === "sample" || busy === "analyse" ? <><span className="spinner" /> Loading sample</> : "Use local sample"}</button></div>
           <div className="privacy-callout"><span className="callout-icon" aria-hidden="true">i</span><p><strong>Local and private.</strong> The browser sends the selected file only to the DataLens service running on this computer. This demo does not upload it to a hosted service.</p></div>
-        </>}
+        </>)}
 
         {step === 1 && bundle && <>
           <div className="heading-row"><div><h1>Understand your data</h1><p className="lead">Review the calculated profile and quality checks before exploring charts.</p></div><span className="view-pill">PROFILE VIEW</span></div>
@@ -366,8 +441,8 @@ export default function Home() {
         </>}
 
         {step === 2 && bundle && <>
-          <div className="heading-row"><div><h1>Prepare a chart copy</h1><p className="lead">Choose how chart suggestions should handle missing values and columns. The original upload stays unchanged.</p></div><span className="view-pill">OPTIONAL · REVERSIBLE</span></div>
-          <div className="privacy-callout prep-safety"><span className="callout-icon" aria-hidden="true">i</span><p><strong>These edits prepare a copy for charts.</strong> Training reads the original upload. Duplicate handling and imputer strategy choices carry over, while imputation values are fitted inside training folds to protect the held-out data.</p></div>
+          <div className="heading-row"><div><h1>Prepare a chart copy</h1><p className="lead">Choose how chart suggestions should handle missing values and columns. The original dataset stays unchanged.</p></div><span className="view-pill">OPTIONAL · REVERSIBLE</span></div>
+          <div className="privacy-callout prep-safety"><span className="callout-icon" aria-hidden="true">i</span><p><strong>These edits prepare a copy for charts.</strong> Training reads the original dataset. Duplicate handling and imputer strategy choices carry over, while imputation values are fitted inside training folds to protect the held-out data.</p></div>
           <section className="panel-card prep-card"><div className="panel-heading"><div><h2>Missing values</h2><p>Choose a chart-copy action. Imputer strategies also guide training; “Leave unchanged” uses the recommended training default.</p></div><span className="count-badge">{missingSuggestions.length}</span></div>
             {missingSuggestions.length ? <div className="prep-options">{missingSuggestions.map((suggestion) => {
               const name = suggestion.column as string;
@@ -390,7 +465,7 @@ export default function Home() {
           </section>
           {bundle.summary.duplicate_rows > 0 && <label className="check-row prep-check"><input type="checkbox" checked={preparation.drop_duplicates} onChange={(event) => { setPreparedBundle(null); setChartDataView("original"); setPreparation((previous) => ({ ...previous, drop_duplicates: event.target.checked })); }}/><span><strong>Remove {fmt(bundle.summary.duplicate_rows)} exact duplicate rows</strong><small>Recommended: this one choice applies to the chart copy and removes repeats before the model split.</small></span></label>}
           {exclusionSuggestions.length > 0 && <section className="panel-card prep-card"><div className="panel-heading"><div><h2>Columns to review</h2><p>Potential identifiers or high-cardinality text may be excluded from the chart copy.</p></div><span className="count-badge">{exclusionSuggestions.length}</span></div><div className="exclude-list">{exclusionSuggestions.map((suggestion) => { const name = suggestion.column as string; return <label key={name} className="exclude-item prep-exclude"><input type="checkbox" checked={preparation.exclude_columns.includes(name)} onChange={(event) => { setPreparedBundle(null); setChartDataView("original"); setPreparation((previous) => ({ ...previous, exclude_columns: event.target.checked ? [...new Set([...previous.exclude_columns, name])] : previous.exclude_columns.filter((item) => item !== name) })); }}/><span><strong>{name}</strong><small>{suggestion.reason}</small></span><span className="recommended-tag">RECOMMENDED</span></label>; })}</div></section>}
-          {preparedBundle?.cleaning_summary && <section className="prepared-summary"><div className="prepared-summary-top"><span className="success-check">✓</span><div><strong>Prepared chart copy is ready</strong><p>These row and column edits apply to charting; training uses the original upload with the shared duplicate choice and fold-safe imputation strategies.</p></div></div><div className="prepared-stats"><span><strong>{fmt(preparedBundle.cleaning_summary.prepared_rows)}</strong> rows for charts</span><span><strong>{fmt(preparedBundle.cleaning_summary.missing_values_filled)}</strong> values filled for charts</span><span><strong>{fmt(preparedBundle.cleaning_summary.duplicate_rows_removed)}</strong> duplicates removed</span><span><strong>{preparedBundle.cleaning_summary.columns_removed.length}</strong> columns excluded from charts</span></div><div className="table-scroll"><table className="preview-table"><thead><tr>{preparedBundle.analysis.columns.map((column) => <th key={column.name} scope="col">{column.name}</th>)}</tr></thead><tbody>{preparedBundle.preview.slice(0, 3).map((row, index) => <tr key={index}>{preparedBundle.analysis.columns.map((column) => <td key={column.name}>{displayValue(row[column.name])}</td>)}</tr>)}</tbody></table></div></section>}
+          {preparedBundle?.cleaning_summary && <section className="prepared-summary"><div className="prepared-summary-top"><span className="success-check">✓</span><div><strong>Prepared chart copy is ready</strong><p>These row and column edits apply to charting; training uses the original dataset with the shared duplicate choice and fold-safe imputation strategies.</p></div></div><div className="prepared-stats"><span><strong>{fmt(preparedBundle.cleaning_summary.prepared_rows)}</strong> rows for charts</span><span><strong>{fmt(preparedBundle.cleaning_summary.missing_values_filled)}</strong> values filled for charts</span><span><strong>{fmt(preparedBundle.cleaning_summary.duplicate_rows_removed)}</strong> duplicates removed</span><span><strong>{preparedBundle.cleaning_summary.columns_removed.length}</strong> columns excluded from charts</span></div><div className="table-scroll"><table className="preview-table"><thead><tr>{preparedBundle.analysis.columns.map((column) => <th key={column.name} scope="col">{column.name}</th>)}</tr></thead><tbody>{preparedBundle.preview.slice(0, 3).map((row, index) => <tr key={index}>{preparedBundle.analysis.columns.map((column) => <td key={column.name}>{displayValue(row[column.name])}</td>)}</tr>)}</tbody></table></div></section>}
           <div className="bottom-actions"><button className="button button-secondary" onClick={() => { setChartDataView("original"); moveTo(3); }}>Skip chart preparation</button><div className="prep-actions"><button className="button button-primary" onClick={() => void applyPreparation()} disabled={Boolean(busy)}>{busy === "prepare" ? <><span className="spinner light"/> Preparing copy…</> : preparedBundle ? "Reapply selected changes" : "Apply to a working copy"}</button>{preparedBundle && <button className="button button-secondary" onClick={() => moveTo(3)}>Continue to charts <span aria-hidden="true">→</span></button>}</div></div>
         </>}
 
@@ -407,7 +482,7 @@ export default function Home() {
         </>}
 
         {step === 4 && bundle && <>
-          <div className="heading-row"><div><h1>Configure a training run</h1><p className="lead">Choose a classification target and review preprocessing. DataLens evaluates on a held-out split.</p></div><span className="view-pill">LOCAL CLASSIFICATION</span></div>
+          <div className="heading-row"><div><h1>Configure a training run</h1><p className="lead">Choose a classification target and review preprocessing. DataLens evaluates on a held-out split.</p></div><span className="view-pill">{HOSTED_DEMO ? "TITANIC CLASSIFICATION" : "LOCAL CLASSIFICATION"}</span></div>
           <form onSubmit={submitTraining}>
             <div className="train-grid">
               <section className="panel-card form-card"><div className="panel-heading"><div><h2>Prediction setup</h2><p>Target and model-selection method</p></div><span className="count-badge">01</span></div>
@@ -441,21 +516,21 @@ export default function Home() {
           <section className="panel-card result-card"><div className="panel-heading"><div><h2>Class-level performance</h2><p>Recall and F1 per observed target class</p></div><span className="mini-label">MACRO F1: {(training.result.test_metrics.f1_macro * 100).toFixed(1)}%</span></div><div className="table-scroll"><table className="diagnostic-table"><thead><tr><th scope="col">Class</th><th scope="col">Train rows</th><th scope="col">Test rows</th><th scope="col">Precision</th><th scope="col">Recall</th><th scope="col">F1</th></tr></thead><tbody>{training.result.class_diagnostics.per_class.map((item, index) => <tr key={`${item.label}-${index}`}><th scope="row">{String(item.label)}</th><td>{training.result.class_diagnostics.train_support[index]}</td><td>{item.support}</td><td>{item.precision.toFixed(3)}</td><td>{item.recall.toFixed(3)}</td><td>{item.f1.toFixed(3)}</td></tr>)}</tbody></table></div></section>
           <section className="panel-card result-card"><div className="panel-heading"><div><h2>Confusion matrix</h2><p>Cell values count held-out examples</p></div><span className="mini-label">ACTUAL × PREDICTED</span></div><ConfusionMatrix diagnostics={training.result.class_diagnostics}/></section>
           {training.result.warnings.length > 0 && <section className="review-box"><strong>Review before interpreting</strong><ul>{training.result.warnings.slice(0, 4).map((warning, index) => <li key={index}>{warning}</li>)}</ul></section>}
-          <section className="download-card"><div><h2>Save this run</h2><p>Download the fitted local pipeline and its JSON run report.</p></div><div className="download-actions"><a className="button button-secondary" href={`${API_URL}/api/runs/${training.run_id}/report`} download>Download report</a><a className="button button-primary" href={`${API_URL}/api/runs/${training.run_id}/model`} download>Download model</a></div></section>
-          <div className="bottom-actions"><span className="muted-copy">Model artifacts are local files. Load only artifacts you trust.</span><button className="button button-secondary" onClick={() => { setTraining(null); setStep(4); }}>Adjust and retrain</button></div>
+          <section className="download-card"><div><h2>Save this run</h2><p>Download the fitted pipeline and its JSON run report.</p></div><RunDownloads training={training} /></section>
+          <div className="bottom-actions"><span className="muted-copy">Load model artifacts from trusted sources.</span><button className="button button-secondary" onClick={() => { setTraining(null); setStep(4); }}>Adjust and retrain</button></div>
         </>}
 
-        {!bundle && step > 0 && <div className="empty-state"><h2>Load a dataset first</h2><p>Return to the upload step to profile a local CSV or Excel workbook.</p><button className="button button-primary" onClick={() => moveTo(0)}>Back to upload</button></div>}
+        {!bundle && step > 0 && <div className="empty-state"><h2>Load a dataset first</h2><p>{HOSTED_DEMO ? "Return to the sample step to load Titanic." : "Return to Upload to profile a local CSV or Excel workbook."}</p><button className="button button-primary" onClick={() => moveTo(0)}>{HOSTED_DEMO ? "Back to sample" : "Back to upload"}</button></div>}
         {error && step !== 4 && <div className="inline-error" role="alert"><span aria-hidden="true">!</span><div><strong>We couldn’t complete that step</strong><p>{error}</p><button className="text-button" onClick={() => setError("")}>Dismiss</button></div></div>}
         </div>
       </section>
-      <aside className="recommendation-panel"><div className="recommendation-top"><span className="sparkle" aria-hidden="true">✦</span><span className="rail-label">DATALENS RECOMMENDS</span></div><h2>{step === 0 ? "Begin with a local file" : step === 1 ? "Review data quality" : step === 2 ? "Choose chart preparation" : step === 3 ? "Explore supported charts" : step === 4 ? "Confirm the target" : "Interpret with care"}</h2><p>{activeSuggestion}</p><div className="why-card"><span>WHY THIS STEP?</span><p>{step === 0 ? "DataLens runs its profiling and model workflow through a Python service on your machine." : step === 1 ? "Missing cells, repeated rows, and column types can influence which charts or training choices make sense." : step === 2 ? "The chart copy is separate. Your duplicate decision and chosen imputer strategies also guide the training pipeline, which learns fill values inside its training folds." : step === 3 ? "Chart types are suggested from the detected data types. The list shows every supported idea, not just the first few." : step === 4 ? "The target defines what the classifier learns. Review feature exclusions and confirm the name-based target suggestion." : "Test scores summarize one fixed split. Review per-class results, warnings, and the data context."}</p></div>
+      <aside className="recommendation-panel"><div className="recommendation-top"><span className="sparkle" aria-hidden="true">✦</span><span className="rail-label">DATALENS RECOMMENDS</span></div><h2>{step === 0 ? (HOSTED_DEMO ? "Start with Titanic" : "Begin with a local file") : step === 1 ? "Review data quality" : step === 2 ? "Choose chart preparation" : step === 3 ? "Explore supported charts" : step === 4 ? "Confirm the target" : "Interpret with care"}</h2><p>{activeSuggestion}</p><div className="why-card"><span>WHY THIS STEP?</span><p>{step === 0 ? (HOSTED_DEMO ? "The Python service profiles and trains on the same bundled sample each time." : "DataLens runs its profiling and model workflow through a Python service on your machine.") : step === 1 ? "Missing cells, repeated rows, and column types can influence which charts or training choices make sense." : step === 2 ? "The chart copy is separate. Your duplicate decision and chosen imputer strategies also guide the training pipeline, which learns fill values inside its training folds." : step === 3 ? "Chart types are suggested from the detected data types. The list shows every supported idea, not just the first few." : step === 4 ? "The target defines what the classifier learns. Review feature exclusions and confirm the name-based target suggestion." : "Test scores summarize one fixed split. Review per-class results, warnings, and the data context."}</p></div>
         {step < 5 && <div className="next-step"><span className="rail-label">UP NEXT</span><strong>{STEPS[step + 1]}</strong><p>{step === 0 ? "Profile rows, columns, missing values, and duplicates." : step === 1 ? "Choose chart actions and shared duplicate/imputer settings." : step === 2 ? "Render chart ideas from original or prepared data." : step === 3 ? "Confirm a target and review training recommendations." : "Inspect held-out metrics and save artifacts."}</p></div>}
-        <div className="engine-status"><span className={`status-led ${apiReady ? "online" : ""}`} /><span><strong>{apiReady ? "Local Python engine" : "Python API not connected"}</strong><small>{apiReady ? "Ready on this machine" : "Start the FastAPI service to continue"}</small></span></div>
-        <div className="suggestion-meta"><span>DataLens core</span><span>v0.1 · local demo</span></div>
+        <div className="engine-status"><span className={`status-led ${apiReady ? "online" : ""}`} /><span><strong>{apiReady ? "Python engine" : "Python API not connected"}</strong><small>{apiReady ? (HOSTED_DEMO ? "Hosted demo ready" : "Ready on this machine") : (HOSTED_DEMO ? "Try again shortly" : "Start the FastAPI service to continue")}</small></span></div>
+        <div className="suggestion-meta"><span>DataLens core</span><span>{HOSTED_DEMO ? "v0.1 · Titanic demo" : "v0.1 · local demo"}</span></div>
       </aside>
     </div>
     {busy && <div className="loading-overlay" role="status" aria-live="polite"><span className="spinner large"/><strong>{busy === "train" ? "Training and evaluating models" : busy === "prepare" ? "Preparing a working copy" : busy === "analyse" || busy === "sample" ? "Profiling your dataset" : "Rendering chart"}</strong><span>This may take a moment on larger data.</span></div>}
-    <footer className="app-footer"><span>DataLens · local data workspace</span><span>Analysis is descriptive. Review results before making decisions.</span></footer>
+    <footer className="app-footer"><span>{HOSTED_DEMO ? "DataLens · hosted Titanic demo" : "DataLens · local data workspace"}</span><span>Analysis is descriptive. Review results before making decisions.</span></footer>
   </main>;
 }

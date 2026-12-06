@@ -4,7 +4,7 @@
 
 DataLens takes a CSV, Excel workbook, or pandas DataFrame from its first quality check to an evaluated, reusable classification pipeline. It brings profiling, chart exploration, preparation choices, and model evaluation into one workflow. Use the Next.js workspace in a browser, the CLI in a terminal, or the Python API in a notebook.
 
-[Quick start](#quick-start) · [Workflow](#workflow) · [Architecture](#architecture) · [Evaluation](#evaluation) · [Roadmap](#roadmap)
+[Live Titanic demo](https://datalens-theta.vercel.app) · [Quick start](#quick-start) · [Workflow](#workflow) · [Architecture](#architecture) · [Evaluation](#evaluation) · [Roadmap](#roadmap)
 
 ![DataLens profiling the bundled Titanic dataset, showing row and column counts, missing cells, and a column profile](Docs/screenshots/titanic-profile.png)
 
@@ -39,6 +39,8 @@ python -m venv .venv
 On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python` for the Python commands. For CLI and Python API use, install with `-m pip install -e .`.
 
 ### Web demo
+
+[Open the hosted Titanic demo](https://datalens-theta.vercel.app). You can profile and prepare the sample, explore charts, train a model, and download the results. Run the local setup below to use your own dataset.
 
 From the repository root, start the Python service in the first terminal.
 
